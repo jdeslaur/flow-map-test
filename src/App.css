@@ -1,0 +1,75 @@
+:root {
+  color-scheme: light dark;
+}
+
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+/* Full-height shell: nav on the left, main on the right */
+.app-shell {
+  display: flex;
+  height: 100vh;
+  overflow: hidden;
+  background-color: token('color.background.application');
+}
+
+.app-main {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  min-width: 0;
+}
+
+/* 12-column grid container per Overview template spec */
+.overview-content {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: token('spacing.lg');
+  padding-inline: token('spacing.lg');
+  padding-block: token('spacing.lg');
+  flex: 1;
+  overflow: hidden;
+}
+
+/* Flow map occupies all 12 columns and fills remaining height */
+.flow-map-grid-cell {
+  grid-column: span 12;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid token('color.border.neutral.default');
+  border-radius: token('radius.xl');
+  background-color: token('color.background.surface');
+}
+
+/* Pan/zoom canvas */
+.flow-map-canvas {
+  flex: 1;
+  overflow: hidden;
+  cursor: grab;
+  position: relative;
+}
+
+.flow-map-canvas:active {
+  cursor: grabbing;
+}
+
+/* Centered state (loading / empty / error) */
+.flow-map-state {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: token('spacing.md');
+  padding: token('spacing.xl');
+}
+
+/* Group selector in the PageHeader actions slot */
+.group-selector {
+  width: 240px;
+}
