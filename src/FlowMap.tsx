@@ -197,9 +197,10 @@ function healthStroke(health: number | undefined): string {
 
 function healthFill(health: number | undefined, kind: NodePos['kind']): string {
   if (health === undefined) {
-    if (kind === 'input') return 'var(--color-background-accent.subtle, #0f1f33)';
-    if (kind === 'pipeline') return 'var(--color-background-highlight.subtle, #1a1030)';
-    return 'var(--color-background-neutral.subtle, #131720)';
+    // Dots are invalid in CSS custom property names — use correct token var names
+    if (kind === 'input') return 'var(--color-background-accent-subtle, #0f1f33)';
+    if (kind === 'pipeline') return 'var(--color-background-highlight-subtle, #1a1030)';
+    return 'var(--color-background-neutral-subtle, #131720)';
   }
   if (health >= 1) return 'var(--color-background-success-subtle, #0d2318)';
   if (health > 0) return 'var(--color-background-warning-subtle, #1f1a08)';
