@@ -25,6 +25,8 @@ interface Edge {
   fromId: string;
   toId: string;
   key: string;
+  // Non-trivial filter expressions for this connection; empty = unconditional/catch-all
+  filters: string[];
 }
 
 function colX(col: number) {
@@ -120,22 +122,34 @@ function buildGraph(
   });
 
   // ── Build edges ────────────────────────────────────────────────────────────
-  const addEdge = (fromId: string, toId: string) => {
+  // Tracks accumulated filter labels per edge key so we can merge them.
+  const edgeFilters = new Map<string, string[]>();
+
+  const isCatchAll = (f: string | undefined) =>
+    !f || f.trim() === 'true' || f.trim() === '';
+
+  const addEdge = (fromId: string, toId: string, filter?: string) => {
     const key = `${fromId}->${toId}`;
-    if (!edgeSet.has(key) && nodes.some(n => n.id === fromId) && nodes.some(n => n.id === toId)) {
+    if (!nodes.some(n => n.id === fromId) || !nodes.some(n => n.id === toId)) return;
+    if (!edgeSet.has(key)) {
       edgeSet.add(key);
-      edges.push({ fromId, toId, key });
+      edgeFilters.set(key, []);
+      edges.push({ fromId, toId, key, filters: edgeFilters.get(key)! });
+    }
+    if (filter && !isCatchAll(filter)) {
+      const existing = edgeFilters.get(key)!;
+      if (!existing.includes(filter)) existing.push(filter);
     }
   };
 
-  // Inputs that bypass routing go directly to their pipeline/output
+  // Inputs that bypass routing go directly to their pipeline/output (never disabled-gated)
   for (const inp of data.inputs) {
+    if (inp.disabled) continue; // disabled source → no edges
     if (inp.sendToRoutes === false) {
       if (inp.pipeline && pipelineSet.has(inp.pipeline)) {
         addEdge(`input:${inp.id}`, `pipeline:${inp.pipeline}`);
       }
       if (inp.output && outputSet.has(inp.output)) {
-        // If also has a pipeline, edge is pipeline→output; otherwise input→output directly
         if (inp.pipeline && pipelineSet.has(inp.pipeline)) {
           addEdge(`pipeline:${inp.pipeline}`, `output:${inp.output}`);
         } else {
@@ -145,15 +159,16 @@ function buildGraph(
     }
   }
 
-  // Inputs with sendToRoutes (true or undefined) feed into every active route's pipeline
-  const routedInputs = data.inputs.filter(inp => inp.sendToRoutes !== false);
+  // Active (non-disabled) routed inputs feed into each active route's pipeline,
+  // carrying the route's filter expression as an edge label when it's non-trivial.
+  const routedInputs = data.inputs.filter(inp => inp.sendToRoutes !== false && !inp.disabled);
   for (const route of data.routes) {
     if (route.disabled) continue;
     const pipeline = route.pipeline;
     if (!pipeline || !pipelineSet.has(pipeline)) continue;
 
     for (const inp of routedInputs) {
-      addEdge(`input:${inp.id}`, `pipeline:${pipeline}`);
+      addEdge(`input:${inp.id}`, `pipeline:${pipeline}`, route.filter);
     }
 
     if (route.output && outputSet.has(route.output)) {
@@ -235,7 +250,11 @@ function FlowNode({ node }: { node: NodePos }) {
 }
 
 // ─── Edge component ───────────────────────────────────────────────────────────
-function FlowEdge({ from, to }: { from: NodePos; to: NodePos }) {
+const PILL_H = 14;
+const PILL_CHAR_W = 6.2; // approximate monospace char width at font-size 10
+const PILL_PAD_X = 5;
+
+function FlowEdge({ from, to, filters }: { from: NodePos; to: NodePos; filters: string[] }) {
   const x1 = from.x + NODE_W;
   const y1 = from.y + NODE_H / 2;
   const x2 = to.x;
@@ -243,14 +262,45 @@ function FlowEdge({ from, to }: { from: NodePos; to: NodePos }) {
   const cx1 = x1 + COL_GAP * 0.4;
   const cx2 = x2 - COL_GAP * 0.4;
 
+  // Bezier midpoint at t=0.5
+  const mx = (x1 + 3 * cx1 + 3 * cx2 + x2) / 8;
+  const my = (y1 + y2) / 2;
+
   return (
-    <path
-      d={`M${x1},${y1} C${cx1},${y1} ${cx2},${y2} ${x2},${y2}`}
-      fill="none"
-      stroke="var(--color-border-neutral-subtle, #1e293b)"
-      strokeWidth={1.5}
-      opacity={0.7}
-    />
+    <g>
+      <path
+        d={`M${x1},${y1} C${cx1},${y1} ${cx2},${y2} ${x2},${y2}`}
+        fill="none"
+        stroke="var(--color-border-neutral-subtle, #1e293b)"
+        strokeWidth={1.5}
+        opacity={0.7}
+      />
+      {filters.map((f, i) => {
+        const label = f.length > 32 ? f.slice(0, 30) + '…' : f;
+        const pillW = label.length * PILL_CHAR_W + PILL_PAD_X * 2;
+        const offsetY = my + i * (PILL_H + 3) - (filters.length - 1) * (PILL_H + 3) / 2;
+        return (
+          <g key={f} transform={`translate(${mx - pillW / 2}, ${offsetY - PILL_H / 2})`}>
+            <rect
+              width={pillW} height={PILL_H} rx={3}
+              fill="var(--color-background-surface, #1e293b)"
+              stroke="var(--color-border-neutral-default, #334155)"
+              strokeWidth={0.75}
+            />
+            <text
+              x={pillW / 2} y={PILL_H / 2}
+              dominantBaseline="middle" textAnchor="middle"
+              fontSize={9}
+              fontFamily="var(--font-family-mono, monospace)"
+              fill="var(--color-foreground-subtle, #94a3b8)"
+              style={{ userSelect: 'none' } as React.CSSProperties}
+            >
+              {label}
+            </text>
+          </g>
+        );
+      })}
+    </g>
   );
 }
 
@@ -403,7 +453,7 @@ export function FlowMap({ data, metrics, loading, error, groupType }: FlowMapPro
           const from = nodeMap.get(edge.fromId);
           const to = nodeMap.get(edge.toId);
           if (!from || !to) return null;
-          return <FlowEdge key={edge.key} from={from} to={to} />;
+          return <FlowEdge key={edge.key} from={from} to={to} filters={edge.filters} />;
         })}
 
         {nodes.map(node => <FlowNode key={node.id} node={node} />)}
