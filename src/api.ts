@@ -59,6 +59,8 @@ export interface MetricResult {
   outBytes?: number;
   inEvents?: number;
   outEvents?: number;
+  p99InEvents?: number;
+  p99OutEvents?: number;
 }
 
 async function get<T>(url: string): Promise<T[]> {
@@ -119,14 +121,19 @@ export async function fetchGroupData(groupId: string): Promise<GroupData> {
   };
 }
 
+function p99(values: number[]): number {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const idx = Math.floor(sorted.length * 0.99);
+  return sorted[Math.min(idx, sorted.length - 1)];
+}
+
 export async function fetchMetrics(_groupId: string): Promise<MetricResult[]> {
   const url = `${CRIBL_API_URL}/system/metrics/query`;
 
-  // Two separate queries: inputs split by input dim, outputs split by output dim.
-  // Dotted aliases are not valid — use camelCase alias names instead.
-  const inputQuery = {
-    earliest: '-5m',
-    latest: 'now',
+  // Cumulative query for health + recent totals (last 5 min)
+  const inputCumulative = {
+    earliest: '-5m', latest: 'now',
     aggs: {
       aggregations: [
         'max("health.inputs").as("healthIn")',
@@ -137,10 +144,8 @@ export async function fetchMetrics(_groupId: string): Promise<MetricResult[]> {
       splitBys: ['input'],
     },
   };
-
-  const outputQuery = {
-    earliest: '-5m',
-    latest: 'now',
+  const outputCumulative = {
+    earliest: '-5m', latest: 'now',
     aggs: {
       aggregations: [
         'max("health.outputs").as("healthOut")',
@@ -152,12 +157,60 @@ export async function fetchMetrics(_groupId: string): Promise<MetricResult[]> {
     },
   };
 
+  // Bucketed query over last hour (60 × 1-min buckets) for P99 computation
+  const inputBucketed = {
+    earliest: '-1h', latest: 'now',
+    aggs: {
+      aggregations: ['sum("total.in_events").as("inEvents")'],
+      timeWindowSeconds: 60,
+      splitBys: ['input'],
+    },
+  };
+  const outputBucketed = {
+    earliest: '-1h', latest: 'now',
+    aggs: {
+      aggregations: ['sum("total.out_events").as("outEvents")'],
+      timeWindowSeconds: 60,
+      splitBys: ['output'],
+    },
+  };
+
+  type BucketRow = { input?: string; output?: string; inEvents?: number; outEvents?: number };
+
   try {
-    const [inResult, outResult] = await Promise.all([
-      post<{ results: MetricResult[] }>(url, inputQuery),
-      post<{ results: MetricResult[] }>(url, outputQuery),
+    const [inCum, outCum, inBuck, outBuck] = await Promise.all([
+      post<{ results: MetricResult[] }>(url, inputCumulative),
+      post<{ results: MetricResult[] }>(url, outputCumulative),
+      post<{ results: BucketRow[] }>(url, inputBucketed),
+      post<{ results: BucketRow[] }>(url, outputBucketed),
     ]);
-    return [...(inResult.results ?? []), ...(outResult.results ?? [])];
+
+    // Accumulate per-input bucket values for P99
+    const inputBuckets = new Map<string, number[]>();
+    for (const row of inBuck.results ?? []) {
+      if (!row.input) continue;
+      const arr = inputBuckets.get(row.input) ?? [];
+      arr.push(row.inEvents ?? 0);
+      inputBuckets.set(row.input, arr);
+    }
+    const outputBuckets = new Map<string, number[]>();
+    for (const row of outBuck.results ?? []) {
+      if (!row.output) continue;
+      const arr = outputBuckets.get(row.output) ?? [];
+      arr.push(row.outEvents ?? 0);
+      outputBuckets.set(row.output, arr);
+    }
+
+    const inResults: MetricResult[] = (inCum.results ?? []).map(r => ({
+      ...r,
+      p99InEvents: r.input ? p99(inputBuckets.get(r.input) ?? []) : undefined,
+    }));
+    const outResults: MetricResult[] = (outCum.results ?? []).map(r => ({
+      ...r,
+      p99OutEvents: r.output ? p99(outputBuckets.get(r.output) ?? []) : undefined,
+    }));
+
+    return [...inResults, ...outResults];
   } catch (e) {
     console.warn('[flow-map] metrics fetch failed:', e);
     return [];

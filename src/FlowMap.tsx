@@ -4,7 +4,7 @@ import type { GroupData, MetricResult, Pipeline, Output } from './api';
 
 // ─── Layout constants ────────────────────────────────────────────────────────
 const NODE_W = 220;
-const NODE_H = 52;
+const NODE_H = 64;   // taller to fit label + throughput + p99
 const NODE_GAP = 12;
 const COL_GAP = 160;
 const COL_PADDING_TOP = 40;
@@ -18,7 +18,8 @@ interface NodePos {
   kind: 'input' | 'pipeline' | 'output';
   disabled?: boolean;
   health?: number;       // 0–1 from health.inputs / health.outputs
-  throughput?: number;   // events/s
+  throughput?: number;   // current events/s
+  p99?: number;          // P99 events/s over last hour
 }
 
 interface Edge {
@@ -94,6 +95,7 @@ function buildGraph(
       disabled: inp.disabled,
       health: m?.healthIn,
       throughput: m?.inEvents,
+      p99: m?.p99InEvents,
     });
   });
 
@@ -118,6 +120,7 @@ function buildGraph(
       disabled: out.disabled,
       health: m?.healthOut,
       throughput: m?.outEvents,
+      p99: m?.p99OutEvents,
     });
   });
 
@@ -216,13 +219,20 @@ function FlowNode({ node }: { node: NodePos }) {
   const fill = healthFill(node.health, node.kind);
   const opacity = node.disabled ? 0.4 : 1;
   const throughputLabel = fmtThroughput(node.throughput);
+  const p99Label = node.p99 !== undefined ? `p99 ${fmtThroughput(node.p99)}` : '';
+
+  // Vertical layout: label centered, then throughput, then p99 badge
+  const hasMetrics = throughputLabel || p99Label;
+  const labelY = hasMetrics ? 14 : NODE_H / 2;
 
   return (
     <g transform={`translate(${node.x},${node.y})`} opacity={opacity}>
       <rect width={NODE_W} height={NODE_H} rx={6} fill={fill} stroke={stroke} strokeWidth={1.5} />
+
+      {/* Source/destination ID */}
       <text
         x={NODE_W / 2}
-        y={throughputLabel ? NODE_H / 2 - 7 : NODE_H / 2}
+        y={labelY}
         dominantBaseline="middle"
         textAnchor="middle"
         fontSize={12}
@@ -232,10 +242,12 @@ function FlowNode({ node }: { node: NodePos }) {
       >
         {node.label.length > 26 ? node.label.slice(0, 24) + '…' : node.label}
       </text>
+
+      {/* Current throughput */}
       {throughputLabel && (
         <text
           x={NODE_W / 2}
-          y={NODE_H / 2 + 9}
+          y={labelY + 16}
           dominantBaseline="middle"
           textAnchor="middle"
           fontSize={10}
@@ -245,6 +257,31 @@ function FlowNode({ node }: { node: NodePos }) {
           {throughputLabel}
         </text>
       )}
+
+      {/* P99 throughput badge */}
+      {p99Label && (() => {
+        const badgeW = p99Label.length * 6 + 10;
+        return (
+          <g transform={`translate(${NODE_W / 2 - badgeW / 2}, ${labelY + 28})`}>
+            <rect
+              width={badgeW} height={13} rx={3}
+              fill="var(--color-background-warning-subtle, #1f1a08)"
+              stroke="var(--color-border-warning-default, #e9c163)"
+              strokeWidth={0.75}
+            />
+            <text
+              x={badgeW / 2} y={6.5}
+              dominantBaseline="middle" textAnchor="middle"
+              fontSize={9}
+              fontFamily="var(--font-family-mono, monospace)"
+              fill="var(--color-foreground-warning, #e9c163)"
+              style={{ userSelect: 'none' } as React.CSSProperties}
+            >
+              {p99Label}
+            </text>
+          </g>
+        );
+      })()}
     </g>
   );
 }
