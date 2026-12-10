@@ -29,5 +29,12 @@ backend-build
 # Large generated API spec — not needed in source control
 openapi.json
 
+# Smoke test credentials — NEVER commit
+.env.test
+
+# Playwright artifacts
+test-results/
+playwright-report/
+
 # Claude Code session data
 .claude
